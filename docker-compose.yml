@@ -1,0 +1,121 @@
+# ======================================================================
+# Projet pédagogique réalisé dans le cadre d'un TP de cybersécurité — environnement isolé, à des fins d'apprentissage uniquement.
+# ======================================================================
+services:
+  # Cible 1 : serveur web (génère des logs HTTP pour Logstash/Kibana)
+  nginx:
+    build: ./nginx
+    container_name: web_server
+    volumes:
+      - ./nginx/conf/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/logs:/var/log/nginx:rw
+    networks:
+      dmz:
+        ipv4_address: 172.20.0.10
+    cap_add:
+      - NET_ADMIN   # pour pouvoir supprimer la route par défaut (pas de sortie directe)
+
+  # Cible 2 : machine volontairement vulnérable (vsftpd, etc.)
+  metasploitable:
+    image: tleemcjr/metasploitable2
+    container_name: metasploitable_target
+    networks:
+      dmz:
+        ipv4_address: 172.20.0.11
+    cap_add:
+      - NET_ADMIN
+    # Garder le conteneur ouvert pour pouvoir s'y connecter
+    tty: true 
+    stdin_open: true
+
+  # Attaquant : isolé, ne voit QUE le firewall
+  attacker:
+    build: ./attacker
+    container_name: attacker_node
+    volumes:
+      - ./attacker/data:/data:rw
+    networks:
+      attacker_net:
+        ipv4_address: 172.21.0.10
+    cap_add:
+      - NET_ADMIN
+    tty: true
+    stdin_open: true
+
+  # Firewall : routeur entre attacker_net et dmz
+  firewall:
+    build: ./firewall
+    container_name: firewall_node
+    volumes:
+      - ./firewall/logs:/var/log/firewall:rw
+      - ./nginx/logs:/var/log/nginx:ro
+    networks:
+      attacker_net:
+        ipv4_address: 172.21.0.2
+      dmz:
+        ipv4_address: 172.20.0.2
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_ADMIN   # pour rsyslog
+      - SYSLOG
+    sysctls:
+      - net.ipv4.ip_forward=1
+    entrypoint: ["/entrypoint.sh"]
+
+  # --- ELK STACK ---
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    networks:
+      dmz:
+        ipv4_address: 172.20.0.20
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.15.0
+    container_name: logstash
+    volumes:
+      - ./logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - ./nginx/logs:/var/log/nginx:ro
+      - ./firewall/logs:/var/log/firewall:ro
+    depends_on:
+      - elasticsearch
+    networks:
+      dmz:
+        ipv4_address: 172.20.0.21
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.15.0
+    container_name: kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    depends_on:
+      - elasticsearch
+    networks:
+      dmz:
+        ipv4_address: 172.20.0.22
+
+networks:
+  dmz:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
+  attacker_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.21.0.0/24
+
+volumes:
+  es_data:
