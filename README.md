@@ -1,21 +1,30 @@
-# Laboratoire d'attaque / défense — TP de cybersécurité
+[English](README.md) | [Français](README.fr.md)
 
-> ⚠️ **Projet pédagogique réalisé dans le cadre d'un TP de cybersécurité — environnement isolé, à des fins d'apprentissage uniquement.**
+# Attack / Defense Lab --- Cybersecurity Practical Assignment
+
+> ⚠️ **Educational project developed as part of a cybersecurity
+> practical assignment --- isolated environment, for learning purposes
+> only.**
 >
-> Les outils et cibles volontairement vulnérables de ce dépôt ne doivent être lancés que dans le réseau Docker du laboratoire. Ne dirigez jamais ces outils vers un système que vous ne possédez pas ou pour lequel vous n'avez pas d'autorisation écrite.
+> The tools and intentionally vulnerable targets in this repository must
+> only be launched within the laboratory's Docker network. Never direct
+> these tools at any system you do not own or for which you do not have
+> written authorization.
 
-## 1. Objectif
+## 1. Objective
 
-Ce projet reproduit, avec Docker, un petit réseau d'entreprise segmenté afin d'étudier le cycle complet **attaque → détection → réaction → analyse des journaux** :
+This project uses Docker to simulate a small segmented corporate network
+in order to study the complete **attack → detection → response → log
+analysis** lifecycle:
 
-1. un conteneur **attaquant** (Kali Linux) réalise de la reconnaissance et des requêtes HTTP vers les cibles ;
-2. un **pare-feu** (Ubuntu + iptables) est le seul point de passage entre l'attaquant et la zone cible ;
-3. il surveille les journaux d'accès du serveur web et **bloque automatiquement** une adresse trop bavarde ;
-4. la chaîne **ELK** (Elasticsearch, Logstash, Kibana) centralise les journaux nginx et pare-feu pour les analyser (voir le TP3).
+1.  An **attacker** container (Kali Linux) performs reconnaissance and sends HTTP requests to the targets.
+2.  A **firewall** (Ubuntu + iptables) acts as the only gateway between the attacker and the target zone.
+3.  It monitors the web server's access logs and **automatically blocks** any IP address generating excessive traffic.
+4.  The **ELK** stack (Elasticsearch, Logstash, Kibana) centralizes nginx and firewall logs for analysis.
 
 ## 2. Architecture
 
-```
+``` text
             attacker_net 172.21.0.0/24                 dmz 172.20.0.0/24
  ┌──────────────────┐       ┌─────────────────────┐       ┌────────────────────────┐
  │ attacker_node    │       │ firewall_node       │       │ web_server (nginx)     │
@@ -23,99 +32,176 @@ Ce projet reproduit, avec Docker, un petit réseau d'entreprise segmenté afin d
  └──────────────────┘       │ iptables + rsyslog  │       │ metasploitable .20.11  │
                             │ watch_and_block.sh  │       │ elasticsearch  .20.20  │
                             └─────────┬───────────┘       │ logstash       .20.21  │
-                                      │ lit access.log    │ kibana         .20.22  │
+                                      │ reads access.log  │ kibana         .20.22  │
                                       ▼                   └────────────────────────┘
                               ./nginx/logs  ──────────────►  Logstash ► Elasticsearch ► Kibana
                               ./firewall/logs ────────────►
 ```
 
-| Service | Image / build | Rôle | Réseau(x) |
-|---|---|---|---|
-| `attacker` | `kalilinux/kali-rolling` (hping3, nmap, metasploit, curl, netcat…) | Poste de l'attaquant, ne voit que le pare-feu | `attacker_net` |
-| `firewall` | `ubuntu` + iptables, rsyslog, gawk | Routeur filtrant + blocage automatique | `attacker_net` et `dmz` |
-| `nginx` | `nginx` + iproute2 | Cible web, journaux JSON | `dmz` |
-| `metasploitable` | `tleemcjr/metasploitable2` | Cible volontairement vulnérable (vsftpd, etc.) | `dmz` |
-| `elasticsearch`, `logstash`, `kibana` | Elastic Stack 8.15.0 | Collecte et visualisation des journaux | `dmz` |
+  -----------------------------------------------------------------------------------
+  Service            Image / Build                Role              Network(s)
+  ------------------ ---------------------------- ----------------- -----------------
+  `attacker`         `kalilinux/kali-rolling`     Attacker's        `attacker_net`
+                     (hping3, nmap, metasploit,   workstation; can  
+                     curl, netcat...)             only access the   
+                                                  firewall          
 
-## 3. Logique de fonctionnement
+  `firewall`         `ubuntu` + iptables,         Filtering         `attacker_net`
+                     rsyslog, gawk                router +          and `dmz`
+                                                  automatic         
+                                                  blocking          
 
-### 3.1 Isolation réseau par routage
-Au démarrage, `attacker/entrypoint.sh` ajoute une route vers `172.20.0.0/24` **via le pare-feu** (`172.21.0.2`). `nginx/entrypoint.sh` fait l'inverse pour revenir vers `172.21.0.0/24` via `172.20.0.2`. Le pare-feu active `net.ipv4.ip_forward`. L'attaquant n'a donc aucune interface dans la DMZ : tout passe par le pare-feu.
+  `nginx`            `nginx` + iproute2           Web target, JSON  `dmz`
+                                                  logs              
 
-### 3.2 Règles iptables (`firewall/entrypoint.sh`)
-- politique `FORWARD DROP` (tout est refusé par défaut) ;
-- autorisation du trafic de retour (`ESTABLISHED,RELATED`) ;
-- autorisation de `attacker_net` vers `web_server` sur le **port 80 uniquement** ;
-- autorisation de `attacker_net` vers `metasploitable` sur tous les ports (pour les scans) ;
-- tout le reste est journalisé avec le préfixe `FW-DROP:` puis rejeté.
+  `metasploitable`   `tleemcjr/metasploitable2`   Intentionally     `dmz`
+                                                  vulnerable target 
+                                                  (vsftpd, etc.)    
 
-### 3.3 Blocage automatique (`firewall/watch_and_block.sh`)
-Le script lit en continu `access.log` de nginx (monté en lecture seule) :
-1. il extrait `remote_addr` de chaque ligne JSON ;
-2. il enregistre `timestamp + IP` et compte les requêtes de cette IP sur une fenêtre glissante ;
-3. à partir de **10 requêtes en 10 secondes**, il insère `iptables -I FORWARD -s <IP> -j DROP` et écrit une ligne `BLOCKED-IP: SRC=… ACTION=DROP REASON=rate-limit-exceeded COUNT=…` dans `firewall/logs/firewall.log`.
+  `elasticsearch`,   Elastic Stack 8.15.0         Log collection    `dmz`
+  `logstash`,                                     and visualization 
+  `kibana`                                                          
+  -----------------------------------------------------------------------------------
 
-Seuil et fenêtre sont des variables en tête de script (`THRESHOLD`, `WINDOW`). C'est la version pédagogique de la règle de seuil discutée en Q14 du TP3.
+## 3. How It Works
 
-### 3.4 Collecte et analyse (`logstash.conf`)
-- **nginx** : lecture de `access.log` (codec JSON, format `json_combined` défini dans `nginx/conf/default.conf`), conversion de `time_local` en `@timestamp`, typage de `status`, `body_bytes_sent` et `request_time`. Index `nginx-logs-AAAA.MM.JJ`.
-- **pare-feu** : lecture de `/var/log/firewall/*.log`, extraction par Grok de `src_ip`, `action`, `reason` et `count`. Index `firewall-logs-AAAA.MM.JJ`.
-- Kibana (http://localhost:5601) permet de créer des vues de données sur ces deux motifs.
+### 3.1 Network Isolation Through Routing
 
-## 4. Utilisation
+At startup, `attacker/entrypoint.sh` adds a route to `172.20.0.0/24`
+**through the firewall** (`172.21.0.2`). `nginx/entrypoint.sh` does the
+reverse to route traffic back to `172.21.0.0/24` through `172.20.0.2`.
+The firewall enables `net.ipv4.ip_forward`. Therefore, the attacker has
+no network interface in the DMZ: all traffic must pass through the
+firewall.
 
-Prérequis : Docker et Docker Compose, environ 2 Go de RAM libres.
+### 3.2 iptables Rules (`firewall/entrypoint.sh`)
 
-```bash
-docker compose up -d --build        # démarre le laboratoire
-docker compose ps                   # vérifie les services
-docker exec -it attacker_node bash  # ouvre le poste attaquant
+-   `FORWARD DROP` policy (all traffic is denied by default).
+-   Allows return traffic (`ESTABLISHED,RELATED`).
+-   Allows traffic from `attacker_net` to `web_server` on **port 80
+    only**.
+-   Allows traffic from `attacker_net` to `metasploitable` on all ports
+    (for scanning purposes).
+-   All other traffic is logged with the `FW-DROP:` prefix and then
+    rejected.
+
+### 3.3 Automatic Blocking (`firewall/watch_and_block.sh`)
+
+The script continuously reads nginx's `access.log` file (mounted as
+read-only):
+
+1.  Extracts `remote_addr` from each JSON line.
+
+2.  Records `timestamp + IP` and counts the requests originating from
+    that IP within a sliding time window.
+
+3.  Once the threshold of **10 requests within 10 seconds** is reached,
+    it inserts the iptables rule `iptables -I FORWARD -s <IP> -j DROP`
+    and writes a log entry to `firewall/logs/firewall.log`:
+
+    `BLOCKED-IP: SRC=… ACTION=DROP REASON=rate-limit-exceeded COUNT=…`
+
+The threshold and time window are defined as variables at the beginning
+of the script (`THRESHOLD`, `WINDOW`). This is the educational
+implementation of the threshold-based rule.
+
+### 3.4 Log Collection and Analysis (`logstash.conf`)
+
+-   **nginx**: Reads `access.log` (JSON codec, `json_combined` format
+    defined in `nginx/conf/default.conf`), converts `time_local` into
+    `@timestamp`, and assigns data types to `status`, `body_bytes_sent`,
+    and `request_time`. Index: `nginx-logs-YYYY.MM.DD`.
+-   **Firewall**: Reads `/var/log/firewall/*.log`, uses Grok to extract
+    `src_ip`, `action`, `reason`, and `count`. Index:
+    `firewall-logs-YYYY.MM.DD`.
+-   Kibana (http://localhost:5601) allows you to create data views for
+    these two index patterns.
+
+## 4. Usage
+
+Prerequisites: Docker and Docker Compose, with approximately 2 GB of
+available RAM.
+
+``` bash
+docker compose up -d --build        # starts the lab
+docker compose ps                   # checks the services
+docker exec -it attacker_node bash  # opens the attacker's workstation
 ```
 
-Exemple bénin pour observer la réaction du pare-feu, depuis `attacker_node` :
+A harmless example to observe the firewall's response, run from
+`attacker_node`:
 
-```bash
-curl -s http://172.20.0.10/                    # requête normale → 200
-curl -s http://172.20.0.10/page-inexistante    # → 404, visible dans Kibana
+``` bash
+curl -s http://172.20.0.10/                    # normal request → 200
+curl -s http://172.20.0.10/page-inexistante    # → 404, visible in Kibana
 for i in $(seq 1 12); do curl -s -o /dev/null http://172.20.0.10/; done
-# ≥ 10 requêtes en 10 s : l'IP 172.21.0.10 est bloquée ; voir firewall/logs/firewall.log
+# ≥ 10 requests within 10 seconds: IP 172.21.0.10 is blocked; check firewall/logs/firewall.log
 ```
 
-Pour réinitialiser le blocage : `docker compose restart firewall`. Arrêt complet : `docker compose down` (ajouter `-v` pour supprimer les données Elasticsearch).
+To reset the blocking rule: `docker compose restart firewall`.
 
-## 5. Arborescence
+To shut down the entire environment: `docker compose down` (add `-v` to
+delete Elasticsearch data).
 
-```
+## 5. Directory Structure
+
+``` text
 .
-├── docker-compose.yml        # laboratoire principal
-├── logstash.conf             # pipeline nginx + pare-feu
-├── attacker/                 # image Kali + entrypoint (route via le pare-feu)
-│   └── data/                 # résultats d'exemples (nmap, curl, msfdb…)
-├── nginx/                    # image, config JSON des logs, journaux générés
-└── firewall/                 # iptables, watch_and_block.sh, rsyslog, journaux
+├── docker-compose.yml        # main laboratory configuration
+├── logstash.conf             # nginx + firewall pipeline
+├── attacker/                 # Kali image + entrypoint (routes through the firewall)
+│   └── data/                 # example results (nmap, curl, msfdb…)
+├── nginx/                    # image, JSON log configuration, generated logs
+└── firewall/                 # iptables, watch_and_block.sh, rsyslog, logs
 ```
 
-## 6. Audit de sécurité du dépôt
+## 6. Repository Security Audit
 
-| Contrôle | Résultat |
-|---|---|
-| Mots de passe, jetons, clés API, clés privées dans `docker-compose.yml`, Dockerfiles, scripts, `logstash.conf` | **Aucun trouvé** (recherche de `password`, `secret`, `token`, `key`, `auth`, `BEGIN … PRIVATE KEY`, formats AKIA/ghp_/xox…). Aucun placeholder n'a donc été nécessaire. |
-| Fichiers `.env` ou fichiers cachés | Aucun |
-| Adresses e-mail | Aucune |
-| Adresses IP | Uniquement des plages privées (172.16–21.x.x, 127.0.0.1) |
-| Journaux et résultats d'exemple | Données de laboratoire uniquement ; contiennent des adresses MAC de conteneurs et la version du noyau WSL2 de l'hôte (informations mineures) |
+  -----------------------------------------------------------------------
+  Check                               Result
+  ----------------------------------- -----------------------------------
+  Passwords, tokens, API keys,        **None found** (searches for
+  private keys in                     `password`, `secret`, `token`,
+  `docker-compose.yml`, Dockerfiles,  `key`, `auth`,
+  scripts, `logstash.conf`            `BEGIN … PRIVATE KEY`, and
+                                      AKIA/ghp\_/xox... formats). No
+                                      placeholders were therefore
+                                      necessary.
 
-### Points d'attention (non bloquants, comportement inchangé)
-- **Sécurité Elastic désactivée** (`xpack.security.enabled=false`) et Elasticsearch publié sur `9200:9200` : acceptable en laboratoire isolé, à ne jamais exposer. Pour limiter l'accès à la machine locale, remplacer par `"127.0.0.1:9200:9200"`.
-- Si vous activez un jour l'authentification, ne mettez **pas** le mot de passe dans le compose : utilisez un fichier `.env` non versionné, par exemple `ELASTIC_PASSWORD=<À_DÉFINIR>`, référencé par `${ELASTIC_PASSWORD}`, et ajoutez `.env` au `.gitignore`.
-- Images `:latest` (nginx, Ubuntu) et capacités élevées (`NET_ADMIN`, `NET_RAW`, `SYS_ADMIN`) : pratiques pour un TP, mais à épingler et à restreindre hors laboratoire.
-- `compose.tp1.yml` publie les ports 22, 80 et 4444 sur l'hôte.
+  `.env` files or hidden files        None
 
-## 7. Limites connues
+  Email addresses                     None
 
-- Le blocage est basé sur un seuil simple : une adresse partagée (NAT) légitime pourrait être bloquée à tort (faux positif). 
-- La liste `/tmp/blocked_ips.txt` n'est pas persistante.
+  IP addresses                        Private ranges only
+                                      (172.16--21.x.x, 127.0.0.1)
 
-## 8. Cadre d'utilisation
+  Logs and example results            Laboratory data only; contain
+                                      container MAC addresses and the
+                                      host's WSL2 kernel version (minor
+                                      information).
+  -----------------------------------------------------------------------
 
-Ce dépôt est destiné à l'apprentissage et à l'analyse défensive de journaux.
+### Points to Note (Non-Blocking, No Changes to Existing Behavior)
+
+-   **Elastic security is disabled** (`xpack.security.enabled=false`),
+    and Elasticsearch is exposed on `9200:9200`: acceptable in an
+    isolated laboratory environment, but it must never be exposed
+    publicly. To restrict access to the local machine, replace it with
+    `"127.0.0.1:9200:9200"`.
+-   If authentication is enabled in the future, **do not** put the
+    password directly in the Compose file. Use an untracked `.env` file,
+    for example, `ELASTIC_PASSWORD=<TO_BE_DEFINED>`, referenced through
+    `${ELASTIC_PASSWORD}`, and add `.env` to `.gitignore`.
+-   `:latest` images (nginx, Ubuntu) and elevated capabilities
+    (`NET_ADMIN`, `NET_RAW`, `SYS_ADMIN`): convenient for a practical
+    assignment, but image versions should be pinned and capabilities
+    restricted outside the laboratory environment.
+
+## 7. Known Limitations
+
+-   Blocking relies on a simple threshold: a legitimate shared IP address (NAT) could be blocked incorrectly (false positive).
+-   The `/tmp/blocked_ips.txt` list is not persistent.
+
+## 8. Intended Use
+
+This repository is intended for educational purposes and defensive log analysis.
