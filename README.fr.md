@@ -1,3 +1,5 @@
+[English](README.md) | [Français](README.fr.md)
+
 # Laboratoire d'attaque / défense — TP de cybersécurité
 
 > ⚠️ **Projet pédagogique réalisé dans le cadre d'un TP de cybersécurité — environnement isolé, à des fins d'apprentissage uniquement.**
